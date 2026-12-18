@@ -10,7 +10,7 @@ Code for the paper **"Dimensional Tic-Tac-Toe with n Players: Formalization and 
 
 - **PP1, combinatorics:** exact line counts, balanced line-free colorings (draws) for each n, and the minimum number of colors without a monochromatic line.
 - **PP2, strategy:** can player 1 force a win, or at least a draw, in Γ₃?
-- **PP3, self-play:** can multiplayer AlphaZero recover and extend these results? *(in progress: baseline agents done, AlphaZero next)*
+- **PP3, self-play:** can multiplayer AlphaZero recover and extend these results? *(in progress: AlphaZero implemented, full training runs pending)*
 
 ## Repository layout
 
@@ -20,6 +20,8 @@ src/
 ├── pp1.py          PP1: counts, balanced draws and chromatic numbers (SAT)
 ├── pp2.py          PP2: Maker–Breaker relaxation and exact paranoid search on Γ₃
 ├── agents.py       PP3 baselines: random, MCTS, maxⁿ, paranoid, Best-Reply Search
+├── az.py           PP3: multiplayer AlphaZero (self-play training, resumable)
+├── eval_az.py      PP3: evaluates a trained AlphaZero against the baselines
 └── tournament.py   PP3: round-robin between agents, rotating every seat
 ```
 
@@ -47,6 +49,8 @@ Run from inside `src/`.
 python pp1.py          # a few minutes; writes resultados_pp1.json
 python pp2.py          # a few minutes; writes resultados_pp2.json
 python tournament.py   # about 20 seconds
+python az.py --n 3 --iterations 100 --games 40 --sims 100 --out az_n3.pt
+python eval_az.py --n 3 --model az_n3.pt --games 10
 ```
 
 All of them work on Google Colab (upload the files, then `!pip install python-sat` and `!python pp1.py`).
