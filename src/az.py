@@ -1,15 +1,13 @@
-"""
-AlphaZero multijogador para Gamma_n (Petosa e Balch 2019, adaptado).
+"""AlphaZero multijogador para Gamma_n (Petosa e Balch 2019, adaptado).
 
 Diferencas para o AlphaZero de dois jogadores:
   - a rede preve UM valor por jogador (vetor), nao um escalar;
   - a busca em arvore rotaciona entre os n jogadores e cada um maximiza o proprio valor;
-  - o alvo de treino e o vetor de resultados (vencedor +1, demais -1, empate 0)
+  - o alvo de treino e o vetor de resultados (vencedor +1, demais -1, empate 0).
 
 Uso (treino):  python az.py --n 3 --iterations 40 --games 20 --sims 60 --out az_n3.pt
-Retoma sozinho se o arquivo --out ja existir (bom para o Colab, que pode cair)
+Retoma sozinho se o arquivo --out ja existir 
 """
-
 import argparse
 import math
 import os
@@ -22,11 +20,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from gamma import Gamma
+from itertools import permutations, product
+
+from gamma import Gamma, coords, index
 
 
 def encode(game):
-    # planos relativos a quem joga: [pecas de quem joga, do proximo, do seguinte, ...]
+    """Planos relativos a quem joga: [pecas de quem joga, do proximo, do seguinte, ...]."""
     n, me = game.n, game.player
     x = np.zeros((n, game.size), dtype=np.float32)
     for c, p in enumerate(game.board):
@@ -35,8 +35,29 @@ def encode(game):
     return x.reshape(-1)
 
 
+def symmetries(n):
+    """As n! * 2^n simetrias do tabuleiro (trocar eixos, espelhar eixos): preservam as linhas.
+
+    Cada uma e um vetor 'image' tal que a casa c vai para a casa image[c].
+    """
+    result = []
+    for axes in permutations(range(n)):
+        for flips in product((False, True), repeat=n):
+            image = [index([2 - p[a] if f else p[a] for a, f in zip(axes, flips)])
+                     for p in (coords(c, n) for c in range(3 ** n))]
+            result.append(np.array(image))
+    return result
+
+def augment(x, pi, image, n):
+    """Aplica uma simetria ao estado (n planos) e ao alvo da politica."""
+    out_x = np.empty_like(x).reshape(n, -1)
+    out_x[:, image] = x.reshape(n, -1)
+    out_pi = np.empty_like(pi)
+    out_pi[image] = pi
+    return out_x.reshape(-1), out_pi
+
 class Net(nn.Module):
-    # MLP residual: serve para qualquer n (3^n casas), sem depender de convolucao n-dimensional
+    """MLP residual: serve para qualquer n (3^n casas), sem depender de convolucao n-dimensional."""
 
     def __init__(self, n, width=128, blocks=3):
         super().__init__()
@@ -53,7 +74,6 @@ class Net(nn.Module):
             h = F.relu(h + b(h))
         return self.policy(h), torch.tanh(self.value(h))  # valor[0] = de quem joga
 
-
 @torch.no_grad()
 def evaluate(net, game):
     logits, value = net(torch.from_numpy(encode(game)).unsqueeze(0))
@@ -65,22 +85,19 @@ def evaluate(net, game):
         absolute[(me + k) % game.n] = float(value[0][k])
     return dict(zip(moves, p)), absolute
 
-
 class Node:
     __slots__ = ("prior", "N", "W", "kids", "player")
 
     def __init__(self, prior, n):
         self.prior, self.N, self.W, self.kids, self.player = prior, 0, [0.0] * n, {}, None
 
-
 def terminal_vector(game):
     if game.winner is not None:
         return [1.0 if p == game.winner else -1.0 for p in range(game.n)]
     return [0.0] * game.n
 
-
 def search(net, game, sims, c_puct=1.5, noise=0.0):
-    # PUCT multijogador. Devolve as visitas por jogada na raiz
+    """PUCT multijogador. Devolve as visitas por jogada na raiz."""
     n = game.n
     root = Node(1.0, n)
     root.player = game.player
@@ -115,7 +132,6 @@ def search(net, game, sims, c_puct=1.5, noise=0.0):
                 nd.W[p] += value[p]
     return {m: k.N for m, k in root.kids.items()}
 
-
 def self_play_game(net, n, sims, temp_moves=6):
     game, records = Gamma(n), []
     while not game.is_over():
@@ -137,12 +153,16 @@ def self_play_game(net, n, sims, temp_moves=6):
         data.append((x, pi, np.array([z[(me + k) % n] for k in range(n)], dtype=np.float32)))
     return data, game.winner
 
-
-def train_step(net, opt, buffer, batch=64, steps=40):
+def train_step(net, opt, buffer, syms, n, batch=128, steps=200):
     net.train()
     total = 0.0
     for _ in range(steps):
-        xs, pis, zs = zip(*random.sample(buffer, min(batch, len(buffer))))
+        sample = random.sample(buffer, min(batch, len(buffer)))
+        xs, pis, zs = [], [], []
+        for x, pi, z in sample:
+            if syms:  # uma simetria aleatoria por exemplo
+                x, pi = augment(x, pi, random.choice(syms), n)
+            xs.append(x), pis.append(pi), zs.append(z)
         x, pi, z = (torch.from_numpy(np.stack(a)) for a in (xs, pis, zs))
         logits, v = net(x)
         loss = F.mse_loss(v, z) - (pi * F.log_softmax(logits, dim=1)).sum(1).mean()
@@ -153,9 +173,8 @@ def train_step(net, opt, buffer, batch=64, steps=40):
     net.eval()
     return total / steps
 
-
 class AZAgent:
-    # joga com a rede + busca, sem ruido e sem sorteio. Compativel com tournament.py
+    """Joga com a rede + busca, sem ruido e sem sorteio. Compativel com tournament.py."""
 
     def __init__(self, net, sims=50, name="alphazero"):
         self.net, self.sims, self.name = net, sims, name
@@ -164,13 +183,11 @@ class AZAgent:
         visits = search(self.net, game, self.sims)
         return max(visits, key=visits.get)
 
-
 def load(path, n):
     net = Net(n)
     state = torch.load(path, weights_only=False)
     net.load_state_dict(state["net"])
     return net.eval()
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -181,9 +198,13 @@ def main():
     ap.add_argument("--buffer", type=int, default=20000)
     ap.add_argument("--out", default="az.pt")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--steps", type=int, default=200, help="passos de treino por iteracao")
+    ap.add_argument("--save-every", type=int, default=25, help="salva copia da rede a cada k iteracoes")
+    ap.add_argument("--no-symmetry", action="store_true", help="desliga o aumento de dados por simetria")
     a = ap.parse_args()
     random.seed(a.seed), np.random.seed(a.seed), torch.manual_seed(a.seed)
 
+    syms = [] if a.no_symmetry else symmetries(a.n)
     net = Net(a.n).eval()
     opt = torch.optim.Adam(net.parameters(), lr=1e-3, weight_decay=1e-4)
     buffer, start = deque(maxlen=a.buffer), 0
@@ -201,9 +222,12 @@ def main():
             data, winner = self_play_game(net, a.n, a.sims)
             buffer.extend(data)
             outcomes["draw" if winner is None else "first" if winner == 0 else "other"] += 1
-        loss = train_step(net, opt, buffer)
+        loss = train_step(net, opt, buffer, syms, a.n, steps=a.steps)
         torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "buffer": list(buffer),
                     "iteration": it + 1, "n": a.n}, a.out)
+        if (it + 1) % a.save_every == 0:  # copia leve (so a rede) para avaliar depois
+            torch.save({"net": net.state_dict(), "iteration": it + 1, "n": a.n},
+                       a.out.replace(".pt", f"_it{it + 1}.pt"))
         print(f"iter {it + 1}/{a.iterations}  loss {loss:.3f}  self-play {outcomes}  "
               f"({time.time() - t:.0f}s)", flush=True)
 
