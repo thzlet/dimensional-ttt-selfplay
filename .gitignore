@@ -1,0 +1,4 @@
+*.pt
+resultados_*.json
+pairs.json
+__pycache__/
