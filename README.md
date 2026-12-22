@@ -10,19 +10,20 @@ Code for the paper **"Dimensional Tic-Tac-Toe with n Players: Formalization and 
 
 - **PP1, combinatorics:** exact line counts, balanced line-free colorings (draws) for each n, and the minimum number of colors without a monochromatic line.
 - **PP2, strategy:** can player 1 force a win, or at least a draw, in Γ₃?
-- **PP3, self-play:** can multiplayer AlphaZero recover and extend these results? *(in progress: AlphaZero implemented, full training runs pending)*
+- **PP3, self-play:** can multiplayer AlphaZero recover and extend these results? Evaluated for n = 3 against four search baselines.
 
 ## Repository layout
 
 ```
 src/
-├── gamma.py        game engine (board, winning lines, moves, undo)
-├── pp1.py          PP1: counts, balanced draws and chromatic numbers (SAT)
-├── pp2.py          PP2: Maker–Breaker relaxation and exact paranoid search on Γ₃
-├── agents.py       PP3 baselines: random, MCTS, maxⁿ, paranoid, Best-Reply Search
-├── az.py           PP3: multiplayer AlphaZero (self-play training, resumable)
-├── eval_az.py      PP3: evaluates a trained AlphaZero against the baselines
-└── tournament.py   PP3: round-robin between agents, rotating every seat
+├── gamma.py       game engine (board, winning lines, moves, undo)
+├── pp1.py         PP1: counts, balanced draws and chromatic numbers (SAT)
+├── pp2.py         PP2: Maker–Breaker relaxation and exact paranoid search on Γ₃
+├── agents.py      PP3 baselines: random, maxⁿ, paranoid, Best-Reply Search, MCTS
+├── tournament.py  small round-robin among the baselines
+├── pairs.py       baselines against each other (one against two copies), 600 games per pair
+├── az.py          PP3: multiplayer AlphaZero (self-play, optional league training)
+└── eval_az.py     PP3: evaluation of trained agents against the baselines
 ```
 
 ## Installation
@@ -38,7 +39,7 @@ pip install -r requirements.txt
 ```
 python-sat
 numpy
-torch    # only needed for the AlphaZero part of PP3
+torch    # only needed for PP3
 ```
 
 ## Usage
@@ -46,14 +47,30 @@ torch    # only needed for the AlphaZero part of PP3
 Run from inside `src/`.
 
 ```bash
-python pp1.py          # a few minutes; writes resultados_pp1.json
-python pp2.py          # a few minutes; writes resultados_pp2.json
-python tournament.py   # about 20 seconds
-python az.py --n 3 --iterations 100 --games 40 --sims 100 --out az_n3.pt
-python eval_az.py --n 3 --model az_n3.pt --games 10
+python pp1.py   # a few minutes; writes resultados_pp1.json
+python pp2.py   # a few minutes; writes resultados_pp2.json
 ```
 
-All of them work on Google Colab (upload the files, then `!pip install python-sat` and `!python pp1.py`).
+**PP3.** Baselines against each other (about 15 minutes on two cores):
+
+```bash
+python pairs.py --games 200 --out pairs.json
+```
+
+Training the AlphaZero agent (about 30 minutes on a Colab CPU; use `--league 0` for pure self-play):
+
+```bash
+python az.py --n 3 --iterations 100 --games 40 --sims 100 --steps 200 \
+    --league 0.5 --league-opponents maxn,paranoid --save-every 100 --seed 0 --out az_v3.pt
+```
+
+Evaluating a trained agent against each of the four baselines, with four random opening plies and 600 games per baseline:
+
+```bash
+python eval_az.py --n 3 --models az_v3_it100.pt --games 200 --sims 100 --random-plies 4
+```
+
+Everything works on Google Colab (clone the repository, `cd` into `src/`, then `!pip install python-sat numpy torch`). Trained checkpoints (`*.pt`) and result files are not versioned.
 
 ## Results so far
 
@@ -73,11 +90,14 @@ These are computational results for the listed n only, not a proof for all n.
 
 The coalition assumption matters: the result says nothing about play where each player acts alone.
 
-**PP3 baselines** (Γ₃, preliminary):
+**PP3** (Γ₃, 600 distinct games per pairing, one lone player against two identical copies of the opponent, 95% Wilson intervals):
 
-- Each baseline beats two random players in 97% to 100% of 30 games.
-- In a round-robin of MCTS, maxⁿ, paranoid and Best-Reply Search (36 games each), win rates were 39%, 22%, 33% and 39%, with no draws. With so few games, these differences are not conclusive.
-- Search depths and the number of MCTS simulations are provisional.
+- Baselines against each other do not form a ranking: two copies of maxⁿ beat every other baseline, while Best-Reply Search is the strongest against paranoid. For this reason 33.3% is not a useful reference, and agents are compared against the same opponents.
+- League-trained AlphaZero (half of the games against maxⁿ and paranoid; two seeds) wins 43–46% against two MCTS, 22–23% against two maxⁿ, 25–27% against two paranoid and 22–25% against two BRS, in the range of the baselines and clearly above them against maxⁿ.
+- Pure self-play with the same settings gives 45%, 16%, 26% and 23% respectively. League training helped clearly only against maxⁿ.
+- One run per seed, small network, n = 3 only. Differences of a few points between runs should not be interpreted.
+
+Full numbers are in the paper.
 
 ## How the results are checked
 
@@ -85,7 +105,7 @@ The coalition assumption matters: the result says nothing about play where each 
 - Every coloring found by the SAT solver is re-verified independently.
 - The paranoid search with shortcuts is tested against the search without shortcuts on random positions, and against known values (3 × 3 is a draw, 3 × 3 × 3 is a first-player win).
 - The 48 board symmetries used for caching are checked to preserve the set of lines.
-- Each baseline agent is sanity-checked against random opponents.
+- In the evaluations, the first four plies are random and every game is checked to be distinct, because deterministic agents otherwise repeat the same game.
 
 ## Citation
 
